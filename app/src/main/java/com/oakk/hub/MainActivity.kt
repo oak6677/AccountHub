@@ -10,6 +10,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
+import android.util.Log
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -23,6 +24,7 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import androidx.webkit.ProfileStore
 import androidx.webkit.WebViewCompat
@@ -52,6 +54,16 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         prefs = getSharedPreferences("hub", MODE_PRIVATE)
+
+        val oldHandler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { t, e ->
+            try {
+                prefs.edit().putString("crash", Log.getStackTraceString(e)).commit()
+            } catch (x: Throwable) {
+            }
+            oldHandler?.uncaughtException(t, e)
+        }
+
         acc = prefs.getInt("acc", 0).coerceIn(0, accountCount - 1)
         svc = prefs.getInt("svc", 0).coerceIn(0, services.size - 1)
 
@@ -77,7 +89,29 @@ class MainActivity : Activity() {
         root.addView(container, LinearLayout.LayoutParams(match, 0, 1f))
         root.addView(navRow, LinearLayout.LayoutParams(match, dp(52)))
         setContentView(root)
-        refresh()
+
+        val crash = prefs.getString("crash", null)
+        if (crash != null) {
+            prefs.edit().remove("crash").apply()
+            showError(crash)
+        }
+        try {
+            refresh()
+        } catch (e: Throwable) {
+            showError(Log.getStackTraceString(e))
+        }
+    }
+
+    private fun showError(msg: String) {
+        val tv = TextView(this).apply {
+            text = "Error (screenshot this):\n\n" + msg.take(1800)
+            textSize = 11f
+            setTextIsSelectable(true)
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+        }
+        val sv = ScrollView(this)
+        sv.addView(tv)
+        AlertDialog.Builder(this).setView(sv).setPositiveButton("OK", null).show()
     }
 
     private fun name(i: Int): String = prefs.getString("name$i", "Account ${i + 1}") ?: "Account ${i + 1}"
@@ -96,7 +130,7 @@ class MainActivity : Activity() {
                 setPadding(dp(14), dp(8), dp(14), dp(8))
                 setTextColor(if (selected) Color.WHITE else Color.parseColor("#333333"))
                 background = pill(if (selected) "#1A73E8" else "#EEEEEE")
-                setOnClickListener { acc = i; save(); refresh() }
+                setOnClickListener { acc = i; save(); safeRefresh() }
                 setOnLongClickListener { rename(i); true }
             }
             val lp = LinearLayout.LayoutParams(
@@ -114,11 +148,19 @@ class MainActivity : Activity() {
                 gravity = Gravity.CENTER
                 setTextColor(if (selected) Color.parseColor("#1A73E8") else Color.parseColor("#666666"))
                 setTypeface(null, if (selected) Typeface.BOLD else Typeface.NORMAL)
-                setOnClickListener { svc = i; save(); refresh() }
+                setOnClickListener { svc = i; save(); safeRefresh() }
             }
             navRow.addView(item, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
         }
         show()
+    }
+
+    private fun safeRefresh() {
+        try {
+            refresh()
+        } catch (e: Throwable) {
+            showError(Log.getStackTraceString(e))
+        }
     }
 
     private fun show() {
@@ -137,17 +179,22 @@ class MainActivity : Activity() {
     @SuppressLint("SetJavaScriptEnabled")
     private fun makeWebView(a: Int): WebView {
         val wv = WebView(this)
-        var cookies: CookieManager = CookieManager.getInstance()
+        var profileCookies: CookieManager? = null
         try {
             if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
                 val profile = ProfileStore.getInstance().getOrCreateProfile("acc$a")
                 WebViewCompat.setProfile(wv, "acc$a")
-                cookies = profile.cookieManager
+                profileCookies = profile.cookieManager
             }
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
+            profileCookies = null
         }
-        cookies.setAcceptCookie(true)
-        cookies.setAcceptThirdPartyCookies(wv, true)
+        try {
+            val cm = profileCookies ?: CookieManager.getInstance()
+            cm.setAcceptCookie(true)
+            cm.setAcceptThirdPartyCookies(wv, true)
+        } catch (e: Throwable) {
+        }
 
         wv.settings.apply {
             javaScriptEnabled = true
@@ -201,7 +248,7 @@ class MainActivity : Activity() {
             .setPositiveButton("Save") { _, _ ->
                 val n = input.text.toString().trim()
                 prefs.edit().putString("name$i", if (n.isEmpty()) "Account ${i + 1}" else n).apply()
-                refresh()
+                safeRefresh()
             }
             .setNegativeButton("Cancel", null)
             .show()
